@@ -1,16 +1,12 @@
 //! QA visual de la TUI real con salas e imágenes sintéticas, sin red ni grabaciones.
 pub use cbrec::domain;
+#[allow(dead_code)]
+#[path = "../src/presentation/output.rs"]
+pub(crate) mod output;
 #[path = "../src/presentation/thumbnail.rs"]
 pub(crate) mod thumbnail;
 mod presentation {
-    pub(crate) use super::thumbnail;
-    #[allow(dead_code)]
-    pub(crate) mod output {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/presentation/output.rs"
-        ));
-    }
+    pub(crate) use super::{output, thumbnail};
     #[cfg(test)]
     pub use output::{ConsoleOutput, Output};
 }

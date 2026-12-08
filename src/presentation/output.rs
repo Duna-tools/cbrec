@@ -480,4 +480,6 @@ pub(crate) fn sanitize_external_text(value: &str) -> String {
 }
 
 #[cfg(test)]
+// Ruta explícita: los ejemplos incluyen este archivo con #[path].
+#[path = "output/tests.rs"]
 mod tests;

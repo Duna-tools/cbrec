@@ -17,10 +17,12 @@ fn detailed_status_cannot_inject_terminal_controls() {
         );
         return;
     }
+    // Sin el nombre del crate: el ejemplo tui_fixture incluye este módulo en otra ruta.
+    let (_, modulo) = module_path!().split_once("::").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "presentation::output::tests::detailed_status_cannot_inject_terminal_controls",
+            &format!("{modulo}::detailed_status_cannot_inject_terminal_controls"),
             "--nocapture",
         ])
         .env(CHILD_FLAG, "1")
@@ -74,10 +76,13 @@ fn quiet_mode_keeps_warnings_errors_and_results_but_hides_progress_chatter() {
         return;
     }
     let run = |mode: &str| {
+        let (_, modulo) = module_path!().split_once("::").unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "presentation::output::tests::quiet_mode_keeps_warnings_errors_and_results_but_hides_progress_chatter",
+                &format!(
+                    "{modulo}::quiet_mode_keeps_warnings_errors_and_results_but_hides_progress_chatter"
+                ),
                 "--nocapture",
             ])
             .env(CHILD_FLAG, mode)
