@@ -1530,11 +1530,16 @@ async fn selecting_another_thumbnail_cancels_a_stalled_request() {
             String::from_utf8_lossy(&buffer[..size]).starts_with("CONNECT jpeg.live.mmcdn.com:443")
         );
         first.send(()).unwrap();
-        let (mut next, _) = listener.accept().await.unwrap();
-        let _ = next.read(&mut buffer).await.unwrap();
-        next.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        // Fotograma en vivo y catálogo de respaldo: en Windows conectar a un puerto cerrado tarda ~2 s.
+        for _ in 0..2 {
+            let (mut next, _) = listener.accept().await.unwrap();
+            let _ = next.read(&mut buffer).await.unwrap();
+            next.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
             .await
             .unwrap();
+        }
     });
     let mut client = ChaturbateClient::new().unwrap();
     client.client = Client::builder()
