@@ -107,7 +107,7 @@ Regresiones principales:
 
 **Pendiente:** reproducir la ejecución concreta y de duración equivalente al fallo
 del usuario. No se ha verificado una emisión de horas, cambios de resolución del
-emisor, renovación de URLs caducadas, interrupciones permanentes ni todos los
+emisor, interrupciones permanentes ni todos los
 patrones de corrupción de segmentos. Los reintentos no garantizan recuperar todo
 fallo: al agotarse pueden persistir huecos o terminar la entrada. Las pruebas
 locales no acreditan el comportamiento nativo de Windows/macOS.
@@ -183,3 +183,22 @@ La pérdida causada por la transferencia truncada reproducida queda corregida
 y verificada. Esto no demuestra que fuera la única causa del defecto visual
 comunicado originalmente ni reemplaza un ensayo de horas o en Windows/macOS.
 No se crearon ramas, commits nuevos ni se publicó nada durante esta reparación.
+
+
+## Renovación de la dirección tras suspender el equipo
+
+Reproducido con una emisión real: al congelar la grabación 100 s (como una suspensión), la
+playlist de la variante responde 403 y FFmpeg cerraba el archivo aunque la sala seguía en vivo.
+Ahora el relevo, ante el fallo de una lista del master, pide a la API una dirección nueva para la
+misma sala y calidad (como mucho una vez cada 10 s) y apunta a ella los mismos ids locales:
+
+- **Sigue en vivo:** FFmpeg recibe la lista nueva y continúa en el mismo archivo. Medido: 0
+  errores al decodificar, vídeo y audio, sin hueco en la línea de tiempo (empalme directo).
+- **Sin red todavía:** se sirve la última lista conocida; FFmpeg espera y vuelve a preguntar.
+  El límite sigue siendo el detector de estancamiento (120 s sin datos; el reloj monotónico no
+  cuenta el tiempo suspendido).
+- **Ya no emite o es privada:** el error llega a FFmpeg y la grabación termina con normalidad.
+
+Pruebas: `una_lista_caducada_se_renueva_y_ffmpeg_sigue_con_la_misma_direccion_local`,
+`sin_red_se_sirve_la_ultima_lista_y_sin_emision_termina` y
+`renovar_pide_otra_direccion_para_la_misma_calidad_y_avisa_si_ya_no_emite`.

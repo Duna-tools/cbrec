@@ -160,8 +160,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/qa
+          # Igual que tarpaulin.toml: main.rs se relanza con exec y esa parte no puede medirse.
           cargo llvm-cov --locked --workspace --all-features --fail-under-lines 90 \
-            --lcov --output-path target/qa/lcov.info -- --include-ignored 2>&1 | tee target/qa/coverage.log
+            --ignore-filename-regex 'src/main\.rs$' --lcov --output-path target/qa/lcov.info -- --include-ignored 2>&1 | tee target/qa/coverage.log
 
       - name: Probar ejemplos y controles de la TUI (Ubuntu)
         if: matrix.os == 'ubuntu-latest'

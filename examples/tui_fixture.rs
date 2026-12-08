@@ -15,7 +15,7 @@ mod presentation {
     pub use output::{ConsoleOutput, Output};
 }
 #[allow(dead_code)]
-#[path = "../src/presentation/tui.rs"]
+#[path = "../src/presentation/tui/mod.rs"]
 mod tui;
 
 use image::{DynamicImage, ImageBuffer, Rgb};

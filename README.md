@@ -159,7 +159,7 @@ CBREC_FFMPEG=/usr/local/bin/ffmpeg cbrec nombremodelo
 
 La calidad por defecto es `best`: cbrec resuelve la variante de mayor resolución disponible y graba esa URL directa. Las variaciones de bitrate no implican por sí solas un cambio de resolución. Véanse el [diagnóstico y los límites de recuperación de red](docs/recording_recovery.md). Si usas `--duration`, el archivo se trata como clip explícito y no se marca como "archivo muy pequeño" por el umbral normal de grabaciones largas.
 
-Las nuevas grabaciones se escriben directamente en un `.mp4` fragmentado, sin crear vídeos `.part.mp4`. Se copian audio y vídeo sin recodificar. Los fragmentos se guardan periódicamente para reducir la memoria de FFmpeg y conservar contenido legible ante una interrupción. Algunos editores pueden tener menor compatibilidad con MP4 fragmentado.
+Las nuevas grabaciones se escriben directamente en un `.mp4` fragmentado, sin crear vídeos `.part.mp4`. Se copian audio y vídeo sin recodificar. Los fragmentos se guardan periódicamente para reducir la memoria de FFmpeg y conservar contenido legible ante una interrupción. Al terminar, también si se interrumpe, se reescribe como MP4 normal para que reproductores como VLC busquen sin bloques; si eso falla, se conserva el fragmentado.
 
 Si ocurre un fallo, se conserva el archivo con datos y se informa su ruta. Su JSON usa `classification: "interrupted"`; el comando sigue notificando el fallo y `watch` aplica su pausa antes de reintentar con otro nombre. Un archivo que aún no tiene JSON no debe considerarse terminado. Las grabaciones menores al umbral se trasladan a `small/`, no se eliminan. Los `.part.mp4` anteriores se respetan y no se convierten automáticamente.
 
@@ -541,7 +541,7 @@ CBREC_FFMPEG=/usr/local/bin/ffmpeg cbrec modelname
 
 The default quality is `best`: cbrec resolves the highest available variant and records that direct URL. When `--duration` is used, the output is treated as an explicit clip and is not marked as a "small file" by the normal long-recording threshold.
 
-New recordings are written directly to fragmented `.mp4` files without creating `.part.mp4` videos. Audio and video are copied without re-encoding. Periodically flushed fragments reduce FFmpeg memory use and retain readable content after an interruption. Some editors may have lower compatibility with fragmented MP4.
+New recordings are written directly to fragmented `.mp4` files without creating `.part.mp4` videos. Audio and video are copied without re-encoding. Periodically flushed fragments reduce FFmpeg memory use and retain readable content after an interruption. When it finishes, even after an interruption, it is rewritten as a regular MP4 so players such as VLC can seek without blocky artifacts; if that fails, the fragmented file is kept.
 
 Failures preserve nonempty recordings and report their paths. Their JSON uses `classification: "interrupted"`; the command still reports failure and `watch` applies its cooldown before retrying with another name. A file without JSON must not be considered finished. Recordings below the size threshold are moved to `small/`, not deleted. Existing `.part.mp4` files are preserved and are not automatically converted.
 
