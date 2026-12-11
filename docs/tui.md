@@ -68,9 +68,11 @@ e `iterm2`. Los protocolos forzados dependen del terminal. El proyecto upstream
 La representación de texto sigue limitada por las celdas; no ofrece la calidad
 de una imagen en navegador. No se requiere una ventana gráfica independiente.
 
-Inicio incluye el catálogo y tarjetas pulsables para Populares, Grabaciones y Conectar sesión;
-el campo de búsqueda también acepta clic. Hay botones superiores para las
-acciones de cada pantalla. Puedes pulsarlos con
+La cabecera tiene pestañas pulsables (Inicio, búsqueda actual y Grabaciones) y
+muestra sesión, grabaciones activas y calidad. Cada sala de la lista indica
+espectadores, tiempo en directo, tags y ⏺ si se está grabando. El campo de
+búsqueda acepta clic y el pie muestra una sola fila con los atajos de la
+pantalla actual. Puedes pulsarlos con
 el ratón, seleccionar filas con clic y navegar con la rueda. Los atajos de teclado
 siguen disponibles. La captura de ratón se desactiva al salir, también si falla
 el bucle de eventos. La primera miniatura se pide al recibir resultados y las
@@ -118,7 +120,7 @@ calidad con las que se lanzaron; cambiar esos valores afecta a las siguientes.
 | Contrato | Verificación |
 |---|---|
 | Inicio con catálogo; compatible con `--tag` | `tui_can_start_at_home_without_a_tag`, `parse_tui_command`, pruebas de páginas del cliente |
-| Teclado, edición y pantallas independientes | Pruebas del estado y rendering en `presentation/tui.rs` |
+| Teclado, edición y pantallas independientes | Pruebas del estado y el dibujo en `presentation/tui/tests.rs` |
 | Sin grabar una sala oculta desde Inicio | `recordings_remain_selectable_after_changing_search_and_home_cannot_record_a_hidden_room` |
 | Zoom visible en una terminal pequeña | `preview_zoom_keeps_source_resolution` |
 | Reserva, parada y salida sin perder vídeo/JSON | `tui_worker_cancels_recording_without_losing_bytes_or_sidecar` |

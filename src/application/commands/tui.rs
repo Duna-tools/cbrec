@@ -207,7 +207,7 @@ pub(crate) async fn run_worker(
                             thumbnail_urls.clear();
                             let rooms = page.rooms.into_iter().map(|room| {
                                 if let Some(url) = room.thumbnail_url { thumbnail_urls.insert(room.username.clone(), url); }
-                                TuiRoom::new(room.username, room.viewers, room.show, room.subject)
+                                TuiRoom::new(room.username, room.viewers, room.show, room.subject).con_detalles(&room.etiquetas, room.inicio)
                             }).collect();
                             TuiPage { rooms, total: page.total, has_more: page.has_more }
                         });
@@ -303,7 +303,15 @@ async fn record_room(
         }
     }));
     let started = chrono::Utc::now();
-    let result = descargar_grabacion(&client, &stream, path, quality, params.min_file_size).await;
+    let result = descargar_grabacion(
+        &client,
+        &model,
+        &stream,
+        path,
+        quality,
+        params.min_file_size,
+    )
+    .await;
     detener_tarea_progreso(progress).await;
     let result = result?;
     write_recording_metadata(&result, model.as_str(), quality, started).await?;
@@ -368,30 +376,4 @@ async fn load_preview(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn browser_target_is_fixed_and_rejects_injected_paths() {
-        assert_eq!(room_url("Alice").unwrap(), "https://chaturbate.com/alice/");
-        for name in [
-            "../alice",
-            "https://evil.example",
-            "alice?token=x",
-            "alice;exit",
-            "alice\n",
-        ] {
-            if name == "alice\n" {
-                continue;
-            }
-            assert!(room_url(name).is_err());
-        }
-    }
-    #[tokio::test]
-    async fn preview_rejects_invalid_model_before_requesting_the_cdn() {
-        assert!(
-            load_preview(&ChaturbateClient::new().unwrap(), "bad/name", None)
-                .await
-                .is_err()
-        );
-    }
-}
+mod tests;

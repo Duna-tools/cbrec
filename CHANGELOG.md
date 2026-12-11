@@ -11,6 +11,10 @@
 - Validaciones de red y sesión, límites de recursos y regresiones de concurrencia.
 - CI con cobertura mínima del 90 %, QA de terminal y comprobación de artefactos.
 - Flujo `beta` → `main`, tags preliminares y metadatos públicos bajo Duna-tools.
+- Las grabaciones incluyen el audio, que el sitio envía como pista aparte (`EXT-X-MEDIA`).
+- Al terminar, el MP4 fragmentado se reescribe como MP4 normal: VLC ya no muestra bloques al adelantar.
+- TUI rediseñada: pestañas, una sola fila de atajos, salas con tiempo en directo, tags y ⏺; solo se redibuja cuando algo cambia.
+- Sin código `unsafe`: las llamadas al sistema usan `rustix` y `unsafe_code = "forbid"` lo impide en todo el proyecto.
 
 Los reintentos no reparan una fuente dañada ni garantizan recuperar interrupciones
 permanentes. No se han verificado emisiones de horas ni todos los protocolos

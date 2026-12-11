@@ -39,6 +39,15 @@ atómica; no son vídeos `.part.mp4`.
 - CLI/controlador: valida parámetros, configura sesión, calidad, duración y cancelación.
 - Cliente HTTP: resuelve estado y variante con límites y reintentos; no envía cookies a FFmpeg.
 - FFmpeg: copia los paquetes, escribe fragmentos de hasta cinco segundos o delimitados por keyframes y vacía buffers; supervisa disco, estancamiento y cierre.
+  Al terminar (también si se interrumpe) reescribe el MP4 fragmentado como MP4 normal sin recodificar,
+  porque VLC busca mal en fragmentado y muestra bloques al adelantar. Si falla, falta disco o el
+  resultado pierde datos, se conserva el fragmentado.
+  En Linux, mientras graba, `systemd-inhibit --what=idle` impide la suspensión automática por
+  inactividad; suspender a mano o cerrar la tapa sigue funcionando.
+- Consumo medido con emisiones reales (misma sala grabada a la vez por cada variante, mismos
+  paquetes de vídeo y audio en el resultado): cbrec ~1,2 MiB de memoria propia y 2 hilos;
+  FFmpeg ~18 MiB (sondeo de 1 MB y umbral de mmap de glibc). Antes: 5,3 MiB/14 hilos y ~41 MiB.
+  La TUI en reposo: 4,1 MiB y ~0,5 despertares/s (antes 13,8 MiB y 10/s).
 - Grabación: reserva el nombre, conserva datos, valida estructura y clasifica el resultado; mueve a `small/` solo grabaciones correctas bajo el umbral.
 - Grabación directa y `watch`: observan el mismo archivo `.mp4`, escriben los mismos metadatos y comunican los fallos.
 - Configuración/lista persistente y sesión de navegador conservan sus contratos. `check`, `list`, `discover` y TUI no escriben vídeos.
