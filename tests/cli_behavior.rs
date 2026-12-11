@@ -191,6 +191,34 @@ fn cli_treats_non_empty_ffmpeg_environment_as_explicit() {
 }
 
 #[test]
+fn doctor_warns_about_duplicate_and_invalid_watched_models() {
+    let environment = TestEnvironment::new("doctor-watchlist");
+    fs::create_dir_all(environment.watched_path().parent().unwrap())
+        .expect("crea directorio de configuracion");
+    fs::write(
+        environment.watched_path(),
+        "models = [\"alice\", \"Alice\", \"no valido!\"]\n",
+    )
+    .expect("escribe lista de seguimiento");
+
+    let output = environment.run(
+        &[
+            "--output",
+            environment.output_root_arg(),
+            "--ffmpeg-path",
+            environment.invalid_ffmpeg_arg(),
+            "doctor",
+        ],
+        &[],
+    );
+
+    let text = String::from_utf8_lossy(&output.stdout).to_string()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("duplicado: alice"), "{text}");
+    assert!(text.contains("modelo invalido 'no valido!'"), "{text}");
+}
+
+#[test]
 fn cli_forwards_configuration_warnings() {
     let environment = TestEnvironment::new("config-warning");
     let config_dir = environment.config_home.join("cbrec");
@@ -276,6 +304,23 @@ fn watchlist_read_failure_preserves_original_bytes() {
 }
 
 #[test]
+fn remove_deletes_only_listed_models_and_reports_missing_ones() {
+    let environment = TestEnvironment::new("watchlist-remove");
+    let path = environment.watched_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "models = [\"alice\", \"bob\"]\n").unwrap();
+
+    let output = environment.run(&["remove", "Alice", "carol"], &[]);
+
+    assert!(output.status.success());
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("bob") && !saved.contains("alice"), "{saved}");
+    let text = String::from_utf8_lossy(&output.stdout).to_string()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("alice") && text.contains("carol"), "{text}");
+}
+
+#[test]
 fn configuration_errors_do_not_expose_session_values() {
     for content in [
         "[auth]\nsession_cookie = \"PHPSESSID=CANARY_FAKE_COOKIE\" unexpected\n",
@@ -340,7 +385,7 @@ fn doctor_probe_drains_both_pipes_and_omits_session_environment() {
     use std::os::unix::fs::PermissionsExt;
     let environment = TestEnvironment::new("probe-pipes");
     let executable = environment.config_home.join("ffmpeg");
-    fs::write(&executable, "#!/bin/sh\nprintf 'ffmpeg version %s\\n' \"${CBREC_SESSION_COOKIE-ausente}\"\ni=0\nwhile [ \"$i\" -lt 6000 ]; do\nprintf 'salida de prueba suficientemente larga\\n'\nprintf 'diagnostico suficientemente largo\\n' >&2\ni=$((i+1))\ndone\n").unwrap();
+    fs::write(&executable, "#!/bin/sh\nprintf 'ffmpeg version %s %s\\n' \"${CBREC_SESSION_COOKIE-ausente}\" \"${GLIBC_TUNABLES-sin_ajuste}\"\ni=0\nwhile [ \"$i\" -lt 6000 ]; do\nprintf 'salida de prueba suficientemente larga\\n'\nprintf 'diagnostico suficientemente largo\\n' >&2\ni=$((i+1))\ndone\n").unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let output = environment.run(
         &[
@@ -359,6 +404,9 @@ fn doctor_probe_drains_both_pipes_and_omits_session_environment() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("ffmpeg version ausente"));
+    // cbrec se relanza con el umbral de mmap de glibc y FFmpeg lo hereda.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    assert!(stdout.contains("glibc.malloc.mmap_threshold=131072"));
     assert!(!stdout.contains("CANARY_FAKE_SESSION"));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("CANARY_FAKE_SESSION"));
 }
