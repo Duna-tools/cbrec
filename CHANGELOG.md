@@ -1,5 +1,17 @@
 # Registro de cambios
 
+## v0.0.4 · 2026-12-10
+
+- La grabación continúa en el mismo archivo tras suspender el equipo o perder la red: se renueva la dirección caducada del stream; si la sala ya no emite, termina con normalidad.
+- Mientras graba, Linux no entra en suspensión automática por inactividad (`systemd-inhibit`).
+- Al terminar, el MP4 fragmentado se reescribe como MP4 normal sin recodificar para poder adelantar en VLC.
+- Menos memoria: cbrec ~1,2 MiB y FFmpeg ~18 MiB por grabación (antes 5,3 y ~41 MiB); la TUI en reposo usa 4,1 MiB y casi no despierta la CPU.
+- TUI: miniatura con el fotograma en vivo, sin parpadeo al moverse y sin la etiqueta del protocolo gráfico.
+- Dependencias actualizadas por avisos de seguridad: `serde_json`, `url` y `quinn-udp`.
+
+La continuación se probó congelando la grabación 100 s, no con suspensiones de horas.
+Consulta los límites en [recuperación](docs/recording_recovery.md).
+
 ## v0.0.3 · 2026-11-05
 
 - TUI con Inicio que carga el catálogo del sitio, búsqueda por URL o `@usuario`, tags y páginas navegables.
