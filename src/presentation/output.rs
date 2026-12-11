@@ -2,12 +2,7 @@ use colored::Colorize;
 use std::path::Path;
 
 pub trait Output: Send + Sync {
-    fn is_verbose(&self) -> bool {
-        false
-    }
-    fn is_quiet(&self) -> bool {
-        false
-    }
+    fn is_verbose(&self) -> bool;
     fn advertir_limite_concurrencia(&self, recomendado: usize, solicitado: usize);
     fn mostrar_error_sin_modelo(&self);
     fn advertir_modelos_duplicados(&self, duplicados: usize);
@@ -36,18 +31,18 @@ pub trait Output: Send + Sync {
     fn mostrar_archivo_guardado_resumido(&self, modelo: &str, ruta: &Path);
     fn mostrar_inicio_verificacion(&self, modelo: &str);
     fn mostrar_estado_modelo(&self, modelo: &str, online: bool);
-    fn mostrar_estado_modelo_detalle(&self, _modelo: &str, _estado: &str, _detalle: &str) {}
+    fn mostrar_estado_modelo_detalle(&self, modelo: &str, estado: &str, detalle: &str);
     fn mostrar_modelo_sin_variantes(&self, modelo: &str);
     fn mostrar_calidades(&self, modelo: &str, calidades: &[(Option<u32>, Option<u64>)]);
-    fn mostrar_progreso_grabacion(&self, _modelo: &str, _bytes: u64) {}
-    fn doctor_inicio(&self) {}
-    fn doctor_ok(&self, _area: &str, _detalle: &str) {}
-    fn doctor_warn(&self, _area: &str, _detalle: &str) {}
-    fn doctor_error(&self, _area: &str, _detalle: &str) {}
-    fn doctor_resumen(&self, _fallos: usize, _advertencias: usize) {}
-    fn discovery_started(&self, _tag: &str, _count: usize) {}
-    fn discovery_room(&self, _username: &str, _viewers: u64, _show: &str, _subject: &str) {}
-    fn discovery_empty(&self, _tag: &str) {}
+    fn mostrar_progreso_grabacion(&self, modelo: &str, bytes: u64);
+    fn doctor_inicio(&self);
+    fn doctor_ok(&self, area: &str, detalle: &str);
+    fn doctor_warn(&self, area: &str, detalle: &str);
+    fn doctor_error(&self, area: &str, detalle: &str);
+    fn doctor_resumen(&self, fallos: usize, advertencias: usize);
+    fn discovery_started(&self, tag: &str, count: usize);
+    fn discovery_room(&self, username: &str, viewers: u64, show: &str, subject: &str);
+    fn discovery_empty(&self, tag: &str);
     fn watch_inicio(&self, modelos: &[&str]);
     fn watch_tick_online(&self, modelo: &str);
     fn watch_tick_offline(&self, modelo: &str);
@@ -78,9 +73,6 @@ impl Default for ConsoleOutput {
 impl Output for ConsoleOutput {
     fn is_verbose(&self) -> bool {
         self.verbose
-    }
-    fn is_quiet(&self) -> bool {
-        self.quiet
     }
 
     fn advertir_limite_concurrencia(&self, recomendado: usize, solicitado: usize) {
@@ -488,42 +480,6 @@ pub(crate) fn sanitize_external_text(value: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::sanitize_external_text;
-
-    #[test]
-    fn external_text_cannot_inject_terminal_controls() {
-        assert_eq!(sanitize_external_text("ok\n\u{1b}[31m"), "ok  [31m");
-        assert_eq!(sanitize_external_text(&"a".repeat(121)).len(), 120);
-    }
-    #[test]
-    fn detailed_status_cannot_inject_terminal_controls() {
-        use crate::presentation::{ConsoleOutput, Output};
-        const CHILD_FLAG: &str = "CBREC_TEST_STATUS_OUTPUT";
-        if std::env::var_os(CHILD_FLAG).is_some() {
-            ConsoleOutput::default().mostrar_estado_modelo_detalle(
-                "alice",
-                "SESION",
-                "private\u{1b}[31m\nFAKE",
-            );
-            return;
-        }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "presentation::output::tests::detailed_status_cannot_inject_terminal_controls",
-                "--nocapture",
-            ])
-            .env(CHILD_FLAG, "1")
-            .env("NO_COLOR", "1")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(
-            !stdout.contains('\u{1b}'),
-            "El detalle remoto no debe controlar la terminal"
-        );
-        assert!(stdout.contains("private [31m FAKE"));
-    }
-}
+// Ruta explícita: los ejemplos incluyen este archivo con #[path].
+#[path = "output/tests.rs"]
+mod tests;

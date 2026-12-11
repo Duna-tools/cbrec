@@ -47,7 +47,11 @@ fn main() -> anyhow::Result<()> {
                 frame.render_widget(
                     Paragraph::new(format!(
                         "cbrec · Imagen sintética 480x270 · {} · fase {}",
-                        renderer.label(),
+                        if renderer.is_native() {
+                            "píxeles nativos"
+                        } else {
+                            "celdas"
+                        },
                         phase
                     )),
                     Rect::new(0, 0, area.width, 2),

@@ -4,7 +4,14 @@ use super::chaturbate_client::{retry_with_backoff, RetryFailure};
 use crate::infrastructure::InfrastructureError;
 use lru::LruCache;
 use reqwest::{Client, StatusCode, Url};
-use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    num::NonZeroUsize,
+    pin::Pin,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -16,6 +23,28 @@ const MAX_BODY: usize = 32 * 1024 * 1024;
 const MAX_PLAYLIST: usize = 1024 * 1024;
 const MAX_RESOURCES: usize = 4096;
 
+/// Pide a la API una dirección nueva del stream: `Ok(Some((url, master)))` si sigue en vivo,
+/// `Ok(None)` si ya no emite (o es privado), `Err` si no hay red o la respuesta falla.
+pub(super) type Renovador = Arc<
+    dyn Fn() -> Pin<
+            Box<dyn Future<Output = Result<Option<(String, String)>, InfrastructureError>> + Send>,
+        > + Send
+        + Sync,
+>;
+
+/// Una renovación por cada 10 s como mucho: audio y vídeo fallan a la vez y no deben repetirla.
+const ESPERA_ENTRE_RENOVACIONES: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Renovacion {
+    /// Las listas apuntan ya a la dirección nueva.
+    Lista,
+    /// La sala dejó de emitir: el error llega a FFmpeg y la grabación termina con normalidad.
+    SinEmision,
+    /// Sin red todavía (p. ej. al despertar): se sirve la última lista para que FFmpeg espere.
+    Fallida,
+}
+
 pub(super) struct HlsRelay {
     pub url: String,
     task: JoinHandle<()>,
@@ -24,9 +53,16 @@ pub(super) struct HlsRelay {
 
 struct Resources {
     root: Url,
+    /// Master ya descargado: su URL firmada es de un solo uso y repetirla da 403.
+    master: Option<String>,
     prefix: String,
     next: u64,
     urls: LruCache<u64, Url>,
+    /// Ids de las listas (variante y pistas) que FFmpeg recibió en el master, en orden.
+    listas: Vec<u64>,
+    /// Última versión servida de cada lista, para sostener a FFmpeg mientras vuelve la red.
+    ultimas: HashMap<u64, Vec<u8>>,
+    renovacion: Option<(Instant, Renovacion)>,
 }
 
 struct ResourceBody {
@@ -42,7 +78,12 @@ fn error(message: &str) -> InfrastructureError {
 }
 
 impl HlsRelay {
-    pub async fn start(client: Client, source: &str) -> Result<Self, InfrastructureError> {
+    pub async fn start(
+        client: Client,
+        source: &str,
+        master: Option<String>,
+        renovador: Option<Renovador>,
+    ) -> Result<Self, InfrastructureError> {
         let root = Url::parse(source).map_err(|_| error("URL HLS inválida"))?;
         validate_url(&root)?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -54,10 +95,15 @@ impl HlsRelay {
         let url = format!("{prefix}0.m3u8");
         let resources = Arc::new(Mutex::new(Resources {
             root,
+            master,
             prefix,
             next: 1,
             urls: LruCache::new(NonZeroUsize::new(MAX_RESOURCES).unwrap()),
+            listas: Vec::new(),
+            ultimas: HashMap::new(),
+            renovacion: None,
         }));
+        let turno_renovacion = Arc::new(Mutex::new(()));
         let path_prefix = format!("/{token}/");
         let last_error = Arc::new(Mutex::new(None));
         let errors = last_error.clone();
@@ -71,8 +117,9 @@ impl HlsRelay {
                         let resources = resources.clone();
                         let prefix = path_prefix.clone();
                         let errors = errors.clone();
+                        let renovar = renovador.clone().map(|renovador| (renovador, turno_renovacion.clone()));
                         requests.spawn(async move {
-                            if let Err(error) = serve(socket, client, resources, prefix, errors.clone()).await {
+                            if let Err(error) = serve(socket, client, resources, prefix, errors.clone(), renovar).await {
                                 let mut previous = errors.lock().await;
                                 if previous.is_none() { *previous = Some(error.to_string()); }
                             }
@@ -115,18 +162,30 @@ fn validate_url(url: &Url) -> Result<(), InfrastructureError> {
 
 impl Resources {
     fn register(&mut self, base: &Url, uri: &str) -> Result<String, InfrastructureError> {
-        if uri.len() > 8192 {
-            return Err(error("URI HLS demasiado larga"));
-        }
-        let url = base.join(uri).map_err(|_| error("URI HLS inválida"))?;
-        validate_url(&url)?;
-        if url == self.root {
+        let url = unir(base, uri)?;
+        let Some(id) = self.id_de(&url)? else {
             return Ok(format!("{}0.m3u8", self.prefix));
+        };
+        let extension = url
+            .path()
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.rsplit_once('.'))
+            .map(|(_, ext)| ext)
+            .filter(|ext| ext.len() <= 8 && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .unwrap_or("ts");
+        Ok(format!("{}{id}.{extension}", self.prefix))
+    }
+
+    /// Id local de una URL ya validada; `None` para la raíz (siempre 0).
+    fn id_de(&mut self, url: &Url) -> Result<Option<u64>, InfrastructureError> {
+        if *url == self.root {
+            return Ok(None);
         }
         let existing = self
             .urls
             .iter()
-            .find(|(_, value)| **value == url)
+            .find(|(_, value)| *value == url)
             .map(|(id, _)| *id);
         let id = if let Some(id) = existing {
             self.urls.get(&id);
@@ -140,15 +199,27 @@ impl Resources {
             self.urls.put(id, url.clone());
             id
         };
-        let extension = url
-            .path()
-            .rsplit('/')
-            .next()
-            .and_then(|name| name.rsplit_once('.'))
-            .map(|(_, ext)| ext)
-            .filter(|ext| ext.len() <= 8 && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .unwrap_or("ts");
-        Ok(format!("{}{id}.{extension}", self.prefix))
+        Ok(Some(id))
+    }
+
+    /// Apunta los ids de las listas ya entregadas a FFmpeg a las del master nuevo, por posición:
+    /// el master filtrado conserva la misma forma (pistas y la variante elegida).
+    fn reasignar(&mut self, url: &str, master: &str) -> Result<(), InfrastructureError> {
+        let root = Url::parse(url).map_err(|_| error("URL HLS inválida"))?;
+        validate_url(&root)?;
+        let nuevas = uris(master)
+            .into_iter()
+            .map(|uri| unir(&root, uri))
+            .collect::<Result<Vec<_>, _>>()?;
+        if nuevas.len() != self.listas.len() {
+            return Err(error("El master renovado no coincide con el original"));
+        }
+        for (id, url) in self.listas.clone().into_iter().zip(nuevas) {
+            self.urls.put(id, url);
+        }
+        self.root = root;
+        self.master = Some(master.to_string());
+        Ok(())
     }
 
     fn rewrite(&mut self, base: &Url, text: &str) -> Result<Vec<u8>, InfrastructureError> {
@@ -184,6 +255,57 @@ impl Resources {
         }
         Ok(output.into_bytes())
     }
+}
+
+fn unir(base: &Url, uri: &str) -> Result<Url, InfrastructureError> {
+    if uri.len() > 8192 {
+        return Err(error("URI HLS demasiado larga"));
+    }
+    let url = base.join(uri).map_err(|_| error("URI HLS inválida"))?;
+    validate_url(&url)?;
+    Ok(url)
+}
+
+/// URIs de una playlist en el orden en que `rewrite` las registra.
+fn uris(text: &str) -> Vec<&str> {
+    let mut encontradas = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if !line.is_empty() && !line.starts_with('#') {
+            encontradas.push(line);
+            continue;
+        }
+        let mut rest = line;
+        while let Some(index) = rest.find("URI=\"") {
+            rest = &rest[index + 5..];
+            let Some(end) = rest.find('"') else { break };
+            encontradas.push(&rest[..end]);
+            rest = &rest[end + 1..];
+        }
+    }
+    encontradas
+}
+
+async fn renovar(
+    resources: &Mutex<Resources>,
+    renovador: &Renovador,
+    turno: &Mutex<()>,
+) -> Renovacion {
+    let _turno = turno.lock().await;
+    if let Some((cuando, estado)) = resources.lock().await.renovacion {
+        if cuando.elapsed() < ESPERA_ENTRE_RENOVACIONES {
+            return estado;
+        }
+    }
+    let estado = match renovador().await {
+        Ok(Some((url, master))) => match resources.lock().await.reasignar(&url, &master) {
+            Ok(()) => Renovacion::Lista,
+            Err(_) => Renovacion::SinEmision,
+        },
+        Ok(None) => Renovacion::SinEmision,
+        Err(_) => Renovacion::Fallida,
+    };
+    resources.lock().await.renovacion = Some((Instant::now(), estado));
+    estado
 }
 
 async fn download(
@@ -312,6 +434,7 @@ async fn serve(
     resources: Arc<Mutex<Resources>>,
     prefix: String,
     last_error: Arc<Mutex<Option<String>>>,
+    renovar_con: Option<(Renovador, Arc<Mutex<()>>)>,
 ) -> Result<(), InfrastructureError> {
     let request = tokio::time::timeout(Duration::from_secs(2), read_header(&mut socket))
         .await
@@ -327,13 +450,35 @@ async fn serve(
         )
         .await;
     };
-    let source = {
+    let (source, es_lista) = {
         let mut map = resources.lock().await;
-        if id == 0 {
+        if let (0, Some(master)) = (id, map.master.clone()) {
+            let root = map.root.clone();
+            let bytes = map.rewrite(&root, &master)?;
+            // `rewrite` ya registró estas URIs: aquí solo se recuperan sus ids.
+            let mut listas = Vec::new();
+            for uri in uris(&master) {
+                if let Some(id) = map.id_de(&unir(&root, uri)?)? {
+                    listas.push(id);
+                }
+            }
+            map.listas = listas;
+            drop(map);
+            return respond(
+                &mut socket,
+                "200 OK",
+                "application/vnd.apple.mpegurl",
+                None,
+                &bytes,
+            )
+            .await;
+        }
+        let source = if id == 0 {
             Some(map.root.clone())
         } else {
             map.urls.get(&id).cloned()
-        }
+        };
+        (source, map.listas.contains(&id))
     };
     let Some(source) = source else {
         return respond(
@@ -346,7 +491,33 @@ async fn serve(
         .await;
     };
     // No se envían cabeceras ni cookies del navegador al CDN; solo un rango validado.
-    let mut body = match download(&client, &source, range).await {
+    let mut resultado = download(&client, &source, range).await;
+    if let (Err(_), true, Some((renovador, turno))) = (&resultado, es_lista, &renovar_con) {
+        // Una lista que falla suele ser una dirección caducada (p. ej. tras suspender el equipo).
+        match renovar(&resources, renovador, turno).await {
+            Renovacion::Lista => {
+                let nueva = resources.lock().await.urls.get(&id).cloned();
+                if let Some(nueva) = nueva {
+                    resultado = download(&client, &nueva, range).await;
+                }
+            }
+            Renovacion::Fallida => {
+                let anterior = resources.lock().await.ultimas.get(&id).cloned();
+                if let Some(anterior) = anterior {
+                    return respond(
+                        &mut socket,
+                        "200 OK",
+                        "application/vnd.apple.mpegurl",
+                        None,
+                        &anterior,
+                    )
+                    .await;
+                }
+            }
+            Renovacion::SinEmision => {}
+        }
+    }
+    let mut body = match resultado {
         Ok(body) => body,
         Err(error) => {
             *last_error.lock().await = Some(error.to_string());
@@ -372,7 +543,12 @@ async fn serve(
     };
     if body.bytes.starts_with(b"#EXTM3U") {
         let text = std::str::from_utf8(&body.bytes).map_err(|_| error("Playlist HLS no válida"))?;
-        body.bytes = resources.lock().await.rewrite(&body.final_url, text)?;
+        let mut map = resources.lock().await;
+        body.bytes = map.rewrite(&body.final_url, text)?;
+        if es_lista {
+            map.ultimas.insert(id, body.bytes.clone());
+        }
+        drop(map);
         body.content_type = "application/vnd.apple.mpegurl".into();
         body.content_range = None;
         body.status = StatusCode::OK;
@@ -408,272 +584,4 @@ async fn respond(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn resources() -> Resources {
-        Resources {
-            root: Url::parse("https://media.test/live/index.m3u8?secret=private").unwrap(),
-            prefix: "http://127.0.0.1:1234/token/".into(),
-            next: 1,
-            urls: LruCache::new(NonZeroUsize::new(4).unwrap()),
-        }
-    }
-
-    async fn read_request(socket: &mut TcpStream) -> String {
-        String::from_utf8(read_header(socket).await.unwrap()).unwrap()
-    }
-
-    #[test]
-    fn playlist_rewriting_preserves_media_tags_ranges_keys_and_signed_queries() {
-        let mut map = resources();
-        let base = map.root.clone();
-        let text = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key?secret=private\",IV=0x0000\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"50@0\"\n#EXT-X-BYTERANGE:100@50\nseg.ts?secret=private\n";
-        let rewritten = String::from_utf8(map.rewrite(&base, text).unwrap()).unwrap();
-        assert!(!rewritten.contains("private"));
-        assert!(rewritten.contains("IV=0x0000"));
-        assert!(rewritten.contains("BYTERANGE=\"50@0\""));
-        assert!(rewritten.contains("#EXT-X-BYTERANGE:100@50"));
-        assert!(rewritten.contains("/token/3.ts"));
-        assert_eq!(
-            map.urls.get(&3).unwrap().as_str(),
-            "https://media.test/live/seg.ts?secret=private"
-        );
-        assert_eq!(
-            map.register(&base, "seg.ts?secret=private").unwrap(),
-            "http://127.0.0.1:1234/token/3.ts"
-        );
-        assert!(map
-            .register(&base, base.as_str())
-            .unwrap()
-            .ends_with("/0.m3u8"));
-        for bad in [
-            "file:///etc/shadow",
-            "https://user:pass@media.test/seg.ts",
-            "data:secret",
-        ] {
-            assert!(map.register(&base, bad).is_err());
-        }
-        assert!(map
-            .rewrite(&base, "#EXTM3U\n#EXT-X-KEY:URI=\"unterminated")
-            .is_err());
-        assert!(map.rewrite(&base, &"x".repeat(MAX_PLAYLIST + 1)).is_err());
-        assert!(map.register(&base, &"x".repeat(8193)).is_err());
-        for i in 0..10 {
-            map.register(&base, &format!("seg{i}.ts")).unwrap();
-        }
-        assert_eq!(map.urls.len(), 4);
-    }
-
-    #[test]
-    fn only_authorized_gets_and_single_numeric_ranges_are_accepted() {
-        let prefix = "/secret/";
-        assert_eq!(
-            parse_request(
-                "GET /secret/1.ts HTTP/1.1\r\nRange: bytes=10-20\r\n\r\n",
-                prefix
-            ),
-            Some((1, Some("bytes=10-20")))
-        );
-        for request in [
-            "POST /secret/1.ts HTTP/1.1\r\n\r\n",
-            "GET /other/1.ts HTTP/1.1\r\n\r\n",
-            "GET /secret/http://evil.test HTTP/1.1\r\n\r\n",
-            "GET /secret/1.ts?url=evil HTTP/1.1\r\n\r\n",
-            "GET /secret/1.ts HTTP/1.1\r\nRange: bytes=-10\r\n\r\n",
-            "GET /secret/1.ts HTTP/1.1\r\nRange: bytes=1-2,3-4\r\n\r\n",
-            "GET /secret/1.ts HTTP/1.1\r\nRange: bytes=0-\r\nRange: bytes=1-\r\n\r\n",
-        ] {
-            assert!(parse_request(request, prefix).is_none(), "{request}");
-        }
-    }
-
-    #[tokio::test]
-    async fn relay_never_exposes_a_truncated_body_or_browser_cookie() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let source = format!("http://{}/index.m3u8", listener.local_addr().unwrap());
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let count = attempts.clone();
-        let remote = tokio::spawn(async move {
-            loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let request = read_request(&mut socket).await;
-                assert!(!request.to_ascii_lowercase().contains("cookie:"));
-                let (body, truncated) = if request.starts_with("GET /index.m3u8 ") {
-                    (
-                        b"#EXTM3U\n#EXTINF:1,\nseg.ts\n#EXT-X-ENDLIST\n".as_slice(),
-                        false,
-                    )
-                } else {
-                    (
-                        b"0123456789".as_slice(),
-                        count.fetch_add(1, Ordering::SeqCst) == 0,
-                    )
-                };
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                socket.write_all(header.as_bytes()).await.unwrap();
-                socket
-                    .write_all(if truncated { &body[..3] } else { body })
-                    .await
-                    .unwrap();
-            }
-        });
-        let client = Client::new();
-        let relay = HlsRelay::start(client.clone(), &source).await.unwrap();
-        let playlist = client
-            .get(&relay.url)
-            .header("Cookie", "sessionid=must-not-forward")
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        let segment = playlist
-            .lines()
-            .find(|line| line.starts_with("http://"))
-            .unwrap();
-        let body = client
-            .get(segment)
-            .header("Cookie", "sessionid=must-not-forward")
-            .send()
-            .await
-            .unwrap()
-            .bytes()
-            .await
-            .unwrap();
-        assert_eq!(body.as_ref(), b"0123456789");
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        let unauthorized = Url::parse(&relay.url)
-            .unwrap()
-            .join("/wrong/0.m3u8")
-            .unwrap();
-        assert_eq!(
-            client.get(unauthorized).send().await.unwrap().status(),
-            StatusCode::FORBIDDEN
-        );
-        remote.abort();
-    }
-
-    async fn upstream_once(response: Vec<u8>) -> (String, JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/resource", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let request = read_request(&mut socket).await;
-            socket.write_all(&response).await.unwrap();
-            request
-        });
-        (url, task)
-    }
-
-    #[tokio::test]
-    async fn ranges_and_access_errors_keep_their_http_contract() {
-        let (url, request) = upstream_once(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/10\r\nConnection: close\r\n\r\n345".to_vec()).await;
-        let client = Client::new();
-        let relay = HlsRelay::start(client.clone(), &url).await.unwrap();
-        let response = client
-            .get(&relay.url)
-            .header("Range", "bytes=3-5")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
-        assert_eq!(
-            response.headers()[reqwest::header::CONTENT_RANGE],
-            "bytes 3-5/10"
-        );
-        assert_eq!(response.bytes().await.unwrap().as_ref(), b"345");
-        let request = request.await.unwrap().to_ascii_lowercase();
-        assert!(request.contains("range: bytes=3-5"));
-        assert!(request.contains("accept-encoding: identity"));
-        let missing = relay.url.replace("0.m3u8", "9999.ts");
-        assert_eq!(
-            client.get(missing).send().await.unwrap().status(),
-            StatusCode::NOT_FOUND
-        );
-        let (url, request) = upstream_once(
-            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
-        )
-        .await;
-        let relay = HlsRelay::start(client.clone(), &url).await.unwrap();
-        assert_eq!(
-            client.get(&relay.url).send().await.unwrap().status(),
-            StatusCode::FORBIDDEN
-        );
-        request.await.unwrap();
-        assert!(relay.last_error().await.unwrap().contains("403"));
-    }
-
-    #[tokio::test]
-    async fn oversized_resources_are_rejected_before_reading_the_body() {
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            MAX_BODY + 1
-        );
-        let (url, request) = upstream_once(response.into_bytes()).await;
-        let result = download(&Client::new(), &Url::parse(&url).unwrap(), None).await;
-        assert!(
-            matches!(result, Err(InfrastructureError::ExternalService(message)) if message.contains("32 MiB"))
-        );
-        request.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn incomplete_chunked_bodies_are_retried_before_delivery() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/resource", listener.local_addr().unwrap());
-        let remote = tokio::spawn(async move {
-            for body in [
-                b"5\r\nabc".as_slice(),
-                b"5\r\nabcde\r\n0\r\n\r\n".as_slice(),
-            ] {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let _ = read_request(&mut socket).await;
-                socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await.unwrap();
-                socket.write_all(body).await.unwrap();
-            }
-        });
-        let result = download(&Client::new(), &Url::parse(&url).unwrap(), None)
-            .await
-            .unwrap();
-        assert_eq!(result.bytes, b"abcde");
-        remote.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn dropping_relay_cancels_an_incomplete_transfer() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let source = format!("http://{}/index.m3u8", listener.local_addr().unwrap());
-        let (started, received) = tokio::sync::oneshot::channel();
-        let remote = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let _ = read_request(&mut socket).await;
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nx")
-                .await
-                .unwrap();
-            started.send(()).unwrap();
-            std::future::pending::<()>().await;
-        });
-        let client = Client::new();
-        let relay = HlsRelay::start(client.clone(), &source).await.unwrap();
-        let url = relay.url.clone();
-        let request = tokio::spawn(async move { client.get(url).send().await });
-        tokio::time::timeout(Duration::from_secs(2), received)
-            .await
-            .unwrap()
-            .unwrap();
-        drop(relay);
-        assert!(tokio::time::timeout(Duration::from_secs(2), request)
-            .await
-            .unwrap()
-            .unwrap()
-            .is_err());
-        remote.abort();
-    }
-}
+mod tests;
